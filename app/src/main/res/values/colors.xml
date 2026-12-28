@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="pd_background">#101826</color>
+    <color name="pd_surface">#1B2538</color>
+    <color name="pd_active_tab">#2B3A5C</color>
+    <color name="pd_text">#EEF2F8</color>
+    <color name="pd_secondary">#9FAEC4</color>
+
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/pd_background</item>
+        <item name="android:colorBackground">@color/pd_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
