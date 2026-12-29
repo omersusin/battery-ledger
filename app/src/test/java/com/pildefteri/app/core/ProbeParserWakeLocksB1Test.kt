@@ -58,4 +58,31 @@ class ProbeParserWakeLocksB1Test {
             file.delete()
         }
     }
+
+    @Test
+    fun parsesDurationWithDays() {
+        val file = File.createTempFile("pd_probe_days_", ".txt")
+        try {
+            file.writeText(
+                buildString {
+                    appendLine(AccessCoordinator.MARK_UID)
+                    appendLine("10565")
+                    appendLine(AccessCoordinator.MARK_BATTERYSTATS)
+                    appendLine("Battery History [Format: 2] (0% used, 0KB used of 0KB):")
+                    appendLine("  12-26 17:00:00.000 050 +running")
+                    appendLine("Per-PID Stats:")
+                    appendLine("Statistics since last charge:")
+                    appendLine("  All kernel wake locks:")
+                    appendLine("  Kernel Wake lock LongLock: 1d 2h 3m 4s 5ms (2 times) realtime")
+                    appendLine(AccessCoordinator.MARK_SETTINGS)
+                }
+            )
+            val parsed = ProbeParser.parse(file, AccessMode.DIRECT, 1_000L)
+            val lock = parsed.snapshot.kernelWakeLocks.single()
+            assertEquals(93_784_005L, lock.runningMs)
+            assertEquals(2, lock.count)
+        } finally {
+            file.delete()
+        }
+    }
 }

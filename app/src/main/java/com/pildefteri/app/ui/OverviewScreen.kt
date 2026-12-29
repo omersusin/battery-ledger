@@ -217,10 +217,13 @@ fun PilDefteriApp(
     val snapshot = result?.snapshot ?: cachedSnapshot
     val showingSaved = result?.snapshot == null && cachedSnapshot != null
     val loadFailed = result != null && (result?.access?.ok != true || result?.snapshot == null)
+    val failedSavedNote = if (showingSaved && loadFailed && snapshot != null) {
+        "Couldn't refresh · saved ${formatTimeOfDay(snapshot.readAtMs)}"
+    } else null
     val refreshNote = when {
         snapshot == null -> null
         showingSaved && isLoading -> "Saved ${formatTimeOfDay(snapshot.readAtMs)} · updating"
-        showingSaved && loadFailed -> "Couldn't refresh · saved ${formatTimeOfDay(snapshot.readAtMs)}"
+        showingSaved && loadFailed -> failedSavedNote
         else -> null
     }
     val displayAccess = if (loadFailed) {
@@ -309,6 +312,7 @@ fun PilDefteriApp(
             periodKind = PeriodKind.valueOf(periodKindName),
             customStartMs = customStartMs,
             customEndMs = customEndMs,
+            staleNote = failedSavedNote,
             onPeriodSelected = { kind -> periodKindName = kind.name },
             onCustomSelected = { start, end ->
                 customStartMs = start

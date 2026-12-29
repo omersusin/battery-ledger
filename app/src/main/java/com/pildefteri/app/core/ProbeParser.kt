@@ -830,6 +830,7 @@ object ProbeParser {
     private fun parseDuration(text: String): Long? {
         var found = false
         var total = 0L
+        Regex("""(\d+)d""").find(text)?.let { total += it.groupValues[1].toLong() * 86_400_000L; found = true }
         Regex("""(\d+)h""").find(text)?.let { total += it.groupValues[1].toLong() * 3_600_000L; found = true }
         Regex("""(\d+)m(?!s)""").find(text)?.let { total += it.groupValues[1].toLong() * 60_000L; found = true }
         Regex("""(\d+)s""").find(text)?.let { total += it.groupValues[1].toLong() * 1_000L; found = true }

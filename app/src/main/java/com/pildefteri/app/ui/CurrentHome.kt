@@ -84,6 +84,7 @@ internal fun CurrentHome(
     periodKind: PeriodKind,
     customStartMs: Long,
     customEndMs: Long,
+    staleNote: String?,
     onPeriodSelected: (PeriodKind) -> Unit,
     onCustomSelected: (Long, Long) -> Unit,
     onOpenApps: () -> Unit,
@@ -404,6 +405,13 @@ internal fun CurrentHome(
                         }
                     }
 
+                    staleNote?.let { note ->
+                        Spacer(Modifier.height(4.dp))
+                        BasicText(
+                            text = note,
+                            style = CzType.Support.copy(color = CzColors.Secondary),
+                        )
+                    }
                     Spacer(Modifier.height(4.dp + gap * 0.8f))
                     BasicText(
                         text = brief.headline,
