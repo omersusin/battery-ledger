@@ -537,10 +537,21 @@ internal fun CurrentWhySheet(
                     )
                     if (nightReport != null) {
                         Spacer(Modifier.height(10.dp))
-                        val nightLine = if (nightReport.likelyCause == "Unknown") {
-                            "Last night: ${nightReport.lostPct}% lost while unplugged. Cause not clear from the data."
-                        } else {
-                            "Last night: ${nightReport.lostPct}% lost while unplugged. Likely cause: ${nightReport.likelyCause}."
+                        val nightLine = buildString {
+                            append("Last sleep: ")
+                            append(czSleepRange(nightReport.startMs, nightReport.endMs))
+                            append(" (")
+                            append(czDuration(nightReport.endMs - nightReport.startMs))
+                            append("). ")
+                            if (nightReport.chargedWhileSlept) {
+                                append("Charged while you slept.")
+                            } else {
+                                val perHour = String.format(Locale.US, "%.1f", nightReport.pctPerHour)
+                                append("${nightReport.lostPct}% lost, $perHour%/h.")
+                            }
+                            nightReport.topWakeReason?.let { reason ->
+                                append(" Top wake reason: $reason.")
+                            }
                         }
                         BasicText(
                             text = nightLine,

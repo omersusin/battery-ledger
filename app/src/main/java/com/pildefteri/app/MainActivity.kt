@@ -1,13 +1,10 @@
 package com.pildefteri.app
 
 import android.Manifest
-import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.PowerManager
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -47,19 +44,23 @@ class MainActivity : ComponentActivity() {
         Shizuku.addRequestPermissionResultListener(permissionListener)
         UnplugWatchScheduler.schedule(applicationContext)
         requestNotificationPermissionOnce()
-        requestBatteryExemptionOnce()
 
-        val forceMode = intent.getStringExtra("force_mode")?.let { raw ->
-            when (raw.lowercase()) {
-                "root" -> AccessMode.ROOT
-                "shizuku" -> AccessMode.SHIZUKU
-                "direct" -> AccessMode.DIRECT
-                else -> null
+        val debugSwitches = debugSwitchesEnabled(applicationInfo.flags)
+        val forceMode = if (debugSwitches) {
+            intent.getStringExtra("force_mode")?.let { raw ->
+                when (raw.lowercase()) {
+                    "root" -> AccessMode.ROOT
+                    "shizuku" -> AccessMode.SHIZUKU
+                    "direct" -> AccessMode.DIRECT
+                    else -> null
+                }
             }
-        }
-        val fontScaleOverride = if (intent.hasExtra("font_scale")) {
+        } else null
+        val fontScaleOverride = if (debugSwitches && intent.hasExtra("font_scale")) {
             intent.getFloatExtra("font_scale", 0f).takeIf { it > 0f }
         } else null
+        val forceSetup = debugSwitches && intent.getBooleanExtra("force_setup", false)
+        val initialSnapshot = repository.loadCachedSnapshotNow()
 
         setContent {
             val density = LocalDensity.current
@@ -75,6 +76,8 @@ class MainActivity : ComponentActivity() {
                     repository = repository,
                     coordinator = coordinator,
                     forceMode = forceMode,
+                    forceSetup = forceSetup,
+                    initialCachedSnapshot = initialSnapshot,
                 )
             }
         }
@@ -94,31 +97,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestBatteryExemptionOnce() {
-        val power = getSystemService(PowerManager::class.java) ?: return
-        if (power.isIgnoringBatteryOptimizations(packageName)) return
-        val prefs = getSharedPreferences("ui", MODE_PRIVATE)
-        if (prefs.getBoolean("asked_battery_exemption", false)) return
-        prefs.edit().putBoolean("asked_battery_exemption", true).apply()
-        window.decorView.post {
-            try {
-                startActivity(
-                    Intent(
-                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                        Uri.parse("package:$packageName"),
-                    )
-                )
-            } catch (_: Throwable) {
-                try {
-                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                } catch (_: Throwable) {
-                }
-            }
-        }
-    }
-
     override fun onDestroy() {
         Shizuku.removeRequestPermissionResultListener(permissionListener)
         super.onDestroy()
     }
 }
+
+internal fun debugSwitchesEnabled(flags: Int): Boolean =
+    flags and ApplicationInfo.FLAG_DEBUGGABLE != 0

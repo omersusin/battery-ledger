@@ -24,7 +24,7 @@ object ProcessSupport {
     private const val TAG = "PilDefteriAccess"
     private const val TIMEOUT_SECONDS = 75L
 
-    fun run(process: Process, outFile: File): ExecOutcome {
+    fun run(process: Process, outFile: File, timeoutSeconds: Long = TIMEOUT_SECONDS): ExecOutcome {
         val stderr = AtomicReference("")
         val finished = AtomicBoolean(false)
         val stderrThread = Thread({
@@ -47,7 +47,7 @@ object ProcessSupport {
                 } catch (_: Throwable) {
                 }
             }
-        }, TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        }, timeoutSeconds, TimeUnit.SECONDS)
         try {
             outFile.parentFile?.mkdirs()
             process.inputStream.use { input ->

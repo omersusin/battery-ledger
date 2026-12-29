@@ -1,7 +1,10 @@
 package com.pildefteri.app.core
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.BatteryManager
 import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
@@ -207,7 +210,8 @@ class AccessCoordinator(private val context: Context) {
         val process = ProcessSupport.startDirect(readScript())
         val outcome = ProcessSupport.run(process, outFile)
         val uid = readMarkerUid(outFile)
-        val valid = outcome.exitCode == 0 && uid != null && hasBatteryPayload(outFile)
+        val valid = uid != null && hasBatteryPayload(outFile, outcome.exitCode)
+        if (valid) enrichBatterySysfs(outFile)
         logResult(AccessMode.DIRECT, uid, outFile.length(), outcome.exitCode, valid)
         return if (valid) {
             AccessOutcome(AccessMode.DIRECT, uid, outFile)
@@ -237,7 +241,7 @@ class AccessCoordinator(private val context: Context) {
         }
         val outcome = ProcessSupport.run(process, outFile)
         val uid = readMarkerUid(outFile)
-        val valid = outcome.exitCode == 0 && AccessRules.isRootReaderUid(uid) && hasBatteryPayload(outFile)
+        val valid = AccessRules.isRootReaderUid(uid) && hasBatteryPayload(outFile, outcome.exitCode)
         logResult(AccessMode.ROOT, uid, outFile.length(), outcome.exitCode, valid)
         return if (valid) {
             AccessOutcome(AccessMode.ROOT, uid, outFile)
@@ -263,7 +267,8 @@ class AccessCoordinator(private val context: Context) {
         }
         val outcome = ProcessSupport.run(process, outFile)
         val uid = readMarkerUid(outFile)
-        val valid = outcome.exitCode == 0 && AccessRules.isShizukuReaderUid(uid) && hasBatteryPayload(outFile)
+        val valid = AccessRules.isShizukuReaderUid(uid) && hasBatteryPayload(outFile, outcome.exitCode)
+        if (valid) enrichBatterySysfs(outFile)
         logResult(AccessMode.SHIZUKU, uid, outFile.length(), outcome.exitCode, valid)
         return if (valid) {
             AccessOutcome(AccessMode.SHIZUKU, uid, outFile)
@@ -311,18 +316,67 @@ class AccessCoordinator(private val context: Context) {
         )
     }
 
-    private fun hasBatteryPayload(file: File): Boolean {
-        if (!file.exists() || file.length() < 100_000) return false
-        var found = false
-        file.bufferedReader().useLines { lines ->
-            for (line in lines) {
-                if (line.startsWith("Battery History [Format:")) {
-                    found = true
-                    break
-                }
+    /**
+     * Direct and Shizuku probes cannot read the battery sysfs files (or run `dumpsys battery`),
+     * so cycle count, design capacity and health text stay missing. Fill them in best-effort:
+     * root sysfs read when root is available, plus the cycle count from the battery broadcast.
+     */
+    private fun enrichBatterySysfs(outFile: File) {
+        val hasSysfs = runCatching {
+            outFile.bufferedReader().useLines { lines ->
+                lines.any { it.startsWith("charge_full_design=") || it.startsWith("cycle_count=") }
+            }
+        }.getOrDefault(true)
+        if (hasSysfs) return
+        val values = LinkedHashMap<String, String>()
+        readSysfsValuesViaRoot()?.let { text ->
+            for (line in text.lineSequence()) {
+                val trimmed = line.trim()
+                val idx = trimmed.indexOf('=')
+                if (idx > 0) values[trimmed.substring(0, idx)] = trimmed.substring(idx + 1)
             }
         }
-        return found
+        if (!values.containsKey("cycle_count")) {
+            batteryBroadcastCycleCount()?.let { values["cycle_count"] = it.toString() }
+        }
+        if (values.isEmpty()) return
+        runCatching {
+            outFile.appendText(
+                buildString {
+                    append('\n')
+                    append(MARK_SYSFS)
+                    append('\n')
+                    for ((key, value) in values) {
+                        append(key).append('=').append(value).append('\n')
+                    }
+                }
+            )
+        }
+    }
+
+    private fun readSysfsValuesViaRoot(): String? {
+        if (!File("/system/bin/su").exists()) return null
+        val tmp = File(appContext.cacheDir, "pd_sysfs_enrich.txt")
+        return try {
+            val script = "for f in cycle_count charge_full charge_full_design health; do " +
+                "v=\$(cat /sys/class/power_supply/battery/\$f 2>/dev/null); " +
+                "[ -n \"\$v\" ] && printf '%s=%s\\n' \"\$f\" \"\$v\"; done"
+            val process = ProcessSupport.startRoot(script)
+            val outcome = ProcessSupport.run(process, tmp, timeoutSeconds = 3L)
+            if (outcome.exitCode == 0) tmp.readText().trim().takeIf { it.isNotEmpty() } else null
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { tmp.delete() }
+        }
+    }
+
+    private fun batteryBroadcastCycleCount(): Int? {
+        if (Build.VERSION.SDK_INT < 34) return null
+        return runCatching {
+            val intent = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            intent?.getIntExtra(BatteryManager.EXTRA_CYCLE_COUNT, -1)?.takeIf { it > 0 }
+        }.getOrNull()
     }
 
     private fun readMarkerUid(file: File): Int? {
@@ -335,6 +389,8 @@ class AccessCoordinator(private val context: Context) {
                 }
                 if (line == MARK_UID) takeNext = true
                 if (line == MARK_BATTERYSTATS) return null
+                if (line == MARK_CHECKIN) return null
+                if (line == MARK_USAGE) return null
                 if (line == MARK_ALARM) return null
             }
         }
@@ -357,6 +413,8 @@ class AccessCoordinator(private val context: Context) {
         const val SHIZUKU_PERMISSION_REQUEST = 4107
         const val MARK_UID = "__PD_UID__"
         const val MARK_BATTERYSTATS = "__PD_BATTERYSTATS__"
+        const val MARK_CHECKIN = "__PD_CHECKIN__"
+        const val MARK_USAGE = "__PD_USAGE__"
         const val MARK_ALARM = "__PD_ALARM__"
         const val MARK_POWER = "__PD_POWER__"
         const val MARK_DEVICEIDLE = "__PD_DEVICEIDLE__"
@@ -369,48 +427,12 @@ class AccessCoordinator(private val context: Context) {
         fun readScript(): String = """
             printf '\n$MARK_UID\n'
             /system/bin/id -u
-            printf '\n$MARK_BATTERYSTATS\n'
-            /system/bin/dumpsys -t 60 batterystats 2>/dev/null | /system/bin/awk '
-            /^Battery History \[Format:/ { print; inhist=1; next }
-            /^Per-PID Stats:/ { inhist=0; next }
-            inhist {
-              keep = 0
-              if (${'$'}3 ~ /^[0-9][0-9][0-9]${'$'}/) {
-                lvl = ${'$'}3 + 0
-                if (!have_last || lvl != last) keep = 1
-                last = lvl
-                have_last = 1
-              }
-              if (${'$'}0 ~ /(^|[ \t])[-+](screen|running|plugged|wifi|mobile_radio|gps)([ \t]|${'$'})/) keep = 1
-              if (${'$'}0 ~ /(^|[ \t])[-+]fg=/) keep = 1
-              if (${'$'}0 ~ /(^|[ \t])[-+]top=/) keep = 1
-              if (${'$'}0 ~ /(^|[ \t])screenwake=/) keep = 1
-              if (${'$'}0 ~ /(^|[ \t])wake_reason=/) keep = 1
-              if (${'$'}0 ~ /(^|[ \t])temp=/) keep = 1
-              if (${'$'}0 ~ /(^|[ \t])health=/) keep = 1
-              if (${'$'}0 ~ /(^|[ \t])charge=/) keep = 1
-              if (keep) print
-              next
-            }
-            /^[ \t]*Estimated power use \(mAh\):/ { print; inepu=1; insum=0; next }
-            /^[ \t]*Statistics since last charge:/ { print; insum=1; next }
-            /^[ \t]*(All kernel wake locks:|All partial wake locks:|All wakeup reasons:|Kernel Wake lock |Wake lock |Wakeup reason )/ { print; next }
-            insum {
-              if (${'$'}0 ~ /^[ \t]*(Start clock time:|Estimated battery capacity:|Discharge:|Screen off discharge:|Screen on discharge:)/) print
-              next
-            }
-            inepu {
-              print
-              if (${'$'}0 ~ /^[ \t]*Per-app mobile ms per packet:/) inepu=0
-              next
-            }
-            '
+            printf '\n$MARK_CHECKIN\n'
+            /system/bin/dumpsys -t 60 batterystats -c 2>/dev/null
+            printf '\n$MARK_USAGE\n'
+            /system/bin/dumpsys -t 60 batterystats --usage 2>/dev/null
             printf '\n$MARK_ALARM\n'
             /system/bin/dumpsys alarm
-            printf '\n$MARK_POWER\n'
-            /system/bin/dumpsys power
-            printf '\n$MARK_DEVICEIDLE\n'
-            /system/bin/dumpsys deviceidle
             printf '\n$MARK_BATTERY\n'
             /system/bin/dumpsys battery
             printf '\n$MARK_THERMAL\n'
@@ -444,5 +466,15 @@ class AccessCoordinator(private val context: Context) {
             '
             printf 'sdk=%s\n' "${'$'}(/system/bin/getprop ro.build.version.sdk)"
         """.trimIndent()
+    }
+}
+
+internal fun hasBatteryPayload(file: File, exitCode: Int): Boolean {
+    if (exitCode != 0 || !file.exists()) return false
+    return file.bufferedReader().useLines { lines ->
+        lines.any {
+            it.startsWith("Battery History [Format:") ||
+                it.startsWith("9,0,i,vers,")
+        }
     }
 }

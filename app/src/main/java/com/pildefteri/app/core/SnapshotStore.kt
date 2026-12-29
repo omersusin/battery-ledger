@@ -4,7 +4,12 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
 import org.json.JSONObject
+
+internal const val SNAPSHOT_RETENTION_MS = 90L * 24L * 60L * 60L * 1000L
+
+internal fun snapshotRetentionCutoff(nowMs: Long): Long = nowMs - SNAPSHOT_RETENTION_MS
 
 data class StoredSnapshot(
     val ts: Long,
@@ -61,7 +66,18 @@ class SnapshotStore(context: Context) : SQLiteOpenHelper(
             put("screen_off_uids", encodeMap(screenOffMap))
         }
         writableDatabase.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        val cutoff = snapshotRetentionCutoff(snapshot.readAtMs)
+        val deleted = deleteOlderThan(cutoff)
+        Log.i(TAG, "prune cutoff=$cutoff deleted=$deleted rows=${count()}")
     }
+
+    /** Deletes rows older than [cutoffMs]; the newest unplug row is always kept. */
+    internal fun deleteOlderThan(cutoffMs: Long): Int =
+        writableDatabase.delete(
+            TABLE,
+            "ts < ? AND NOT (kind = ? AND ts = (SELECT MAX(ts) FROM $TABLE WHERE kind = ?))",
+            arrayOf(cutoffMs.toString(), KIND_UNPLUG, KIND_UNPLUG),
+        )
 
     fun latestUnplug(): StoredSnapshot? = queryOne(
         selection = "kind = ? AND cycle_start IS NOT NULL AND uids != '{}'",
@@ -179,6 +195,7 @@ class SnapshotStore(context: Context) : SQLiteOpenHelper(
     }
 
     companion object {
+        private const val TAG = "PilDefteriStore"
         const val KIND_UNPLUG = "unplug"
         const val KIND_PENDING_UNPLUG = "unplug_pending"
         const val KIND_OPEN = "open"

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -49,7 +48,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -59,27 +57,22 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.pildefteri.app.core.AccessOutcome
 import com.pildefteri.app.core.DeviceSnapshot
+import com.pildefteri.app.core.HistoryData
 import com.pildefteri.app.core.LiveBatteryStatus
 import com.pildefteri.app.core.LivePeriodOverlay
 import com.pildefteri.app.core.NightReportAnalyzer
 import com.pildefteri.app.core.PeriodAnalysis
 import com.pildefteri.app.core.PeriodKind
-import java.util.Locale
-import kotlin.math.abs
+import com.pildefteri.app.core.PowerState
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToInt
 
 @Composable
 internal fun CurrentHome(
@@ -91,7 +84,6 @@ internal fun CurrentHome(
     periodKind: PeriodKind,
     customStartMs: Long,
     customEndMs: Long,
-    refreshNote: String?,
     onPeriodSelected: (PeriodKind) -> Unit,
     onCustomSelected: (Long, Long) -> Unit,
     onOpenApps: () -> Unit,
@@ -128,13 +120,6 @@ internal fun CurrentHome(
         czDuration(estimateMs - effective.endMs!!)
     } else null
 
-    val readLabel = when {
-        refreshNote != null -> refreshNote.uppercase(Locale.US)
-        liveCharging -> "CHARGING · READ ${czClock(snapshot.readAtMs)}"
-        liveStatus != null -> "LIVE · READ ${czClock(snapshot.readAtMs)}"
-        else -> "READ ${czClock(snapshot.readAtMs)}"
-    }
-
     val usingFallbackApps = analysis?.appsKnown != true && fallbackAnalysis?.appsKnown == true
     val topApps = when {
         analysis?.appsKnown == true -> analysis.topApps
@@ -167,70 +152,8 @@ internal fun CurrentHome(
                             WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                         ),
                 ) {
-                    // app bar
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 20.dp, end = 12.dp, top = 4.dp)
-                            .heightIn(min = 44.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BrandMark()
-                        Spacer(Modifier.width(8.dp))
-                        BasicText(
-                            text = "Battery Ledger",
-                            style = CzType.Period.copy(
-                                color = CzColors.Cream.copy(alpha = 0.95f),
-                                fontSize = 14.5.sp,
-                            ),
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    role = Role.Button,
-                                ) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onOpenBattery()
-                                }
-                                .semantics { contentDescription = "Battery controls and alerts" },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            CzIcon(
-                                glyph = CzGlyph.Settings,
-                                modifier = Modifier.size(22.dp),
-                                tint = CzColors.Cream,
-                                strokeUnits = 1.85f,
-                                alpha = 0.9f,
-                            )
-                        }
-                    }
-
-                    // live kicker
-                    Row(
-                        modifier = Modifier.padding(start = 20.dp, end = 20.dp).padding(top = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            Modifier
-                                .size(5.2.dp)
-                                .clip(CircleShape)
-                                .background(CzColors.Amber),
-                        )
-                        Spacer(Modifier.width(5.5.dp))
-                        BasicText(
-                            text = readLabel,
-                            style = CzType.Kicker.copy(color = CzColors.CreamWarm),
-                            maxLines = 1,
-                        )
-                    }
-
                     // hero number + right meta
-                    val heroTop = Modifier.padding(start = 18.dp, end = 20.dp).padding(top = 2.dp)
+                    val heroTop = Modifier.padding(start = 18.dp, end = 20.dp).padding(top = 12.dp)
                     if (!stacked) {
                         Row(
                             modifier = Modifier.fillMaxWidth().then(heroTop),
@@ -349,6 +272,7 @@ internal fun CurrentHome(
                     if (tracePoints.size >= 2 && effective?.startMs != null && effective.endMs != null) {
                         CurrentTrace(
                             points = tracePoints,
+                            history = snapshot.history,
                             startMs = effective.startMs!!,
                             endMs = effective.endMs!!,
                             extraHeight = extra * 0.28f,
@@ -599,11 +523,16 @@ internal fun CurrentHome(
                         Spacer(Modifier.height(2.dp + gap * 0.5f))
                         CzHairline()
                         val rowInteraction = remember { MutableInteractionSource() }
-                        val cause = nightReport.likelyCause
-                        val nightSub = if (cause == "Unknown") {
-                            "${nightReport.lostPct}% lost while unplugged · cause unclear"
-                        } else {
-                            "${nightReport.lostPct}% lost while unplugged · likely $cause"
+                        val nightSub = buildString {
+                            append(czSleepRange(nightReport.startMs, nightReport.endMs))
+                            append(" · ")
+                            append(czDuration(nightReport.endMs - nightReport.startMs))
+                            append(" · ")
+                            append(czSleepLossLine(nightReport))
+                            nightReport.topWakeReason?.let { reason ->
+                                append(" · Top wake: ")
+                                append(reason)
+                            }
                         }
                         Row(
                             modifier = Modifier
@@ -619,7 +548,7 @@ internal fun CurrentHome(
                                     onOpenSleep()
                                 }
                                 .semantics {
-                                    contentDescription = "Last night. $nightSub. Opens sleep details."
+                                    contentDescription = "Last sleep. $nightSub. Opens sleep details."
                                 }
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -635,7 +564,7 @@ internal fun CurrentHome(
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 BasicText(
-                                    text = "Last night",
+                                    text = "Last sleep",
                                     style = CzType.RowName.copy(color = CzColors.Ink),
                                 )
                                 Spacer(Modifier.height(1.dp))
@@ -693,27 +622,6 @@ internal fun CurrentHome(
     }
 }
 
-@Composable
-private fun BrandMark() {
-    Canvas(modifier = Modifier.size(18.dp)) {
-        val stroke = 1.55.dp.toPx()
-        drawRoundRect(
-            color = CzColors.Cream.copy(alpha = 0.86f),
-            topLeft = Offset(stroke / 2f, stroke / 2f),
-            size = Size(size.width - stroke, size.height - stroke),
-            cornerRadius = CornerRadius(5.2.dp.toPx(), 5.2.dp.toPx()),
-            style = Stroke(width = stroke),
-        )
-        drawRoundRect(
-            color = CzColors.Amber,
-            topLeft = Offset(4.2.dp.toPx(), 7.4.dp.toPx()),
-            size = Size(9.0.dp.toPx() * 0.73f, 5.9.dp.toPx()),
-            cornerRadius = CornerRadius(1.3.dp.toPx(), 1.3.dp.toPx()),
-            style = Fill,
-        )
-    }
-}
-
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawStageBackdrop() {
     drawRect(
         brush = Brush.verticalGradient(
@@ -754,15 +662,25 @@ private fun CzHairline() {
 @Composable
 private fun CurrentTrace(
     points: List<CzTracePoint>,
+    history: HistoryData,
     startMs: Long,
     endMs: Long,
     extraHeight: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
-    var selected by remember(points, startMs, endMs) { mutableStateOf<Int?>(null) }
+    var selectedMs by remember(points, startMs, endMs) { mutableStateOf<Long?>(null) }
     val span = (endMs - startMs).coerceAtLeast(1L)
     val first = points.first()
     val last = points.last()
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val largeText = LocalDensity.current.fontScale > 1.35f
+    val stateSpans = remember(history, startMs, endMs) { traceStateSpans(history, startMs, endMs) }
+    val selected = selectedMs
+    val selectedInfo = remember(selected, history) {
+        selected?.let { buildCursorInfo(context, history, it) }
+    }
+    val fingerOnRight = selected != null && ((selected - startMs).toFloat() / span.toFloat()) > 0.5f
 
     Column(modifier = modifier) {
         Box(modifier = Modifier.fillMaxWidth().height(116.dp + extraHeight)) {
@@ -774,28 +692,42 @@ private fun CurrentTrace(
                             "Battery level from ${first.level}% at ${czClock(first.timeMs)} to " +
                                 "${last.level}% at ${czClock(last.timeMs)}. Drag sideways to inspect."
                     }
-                    .pointerInput(points, startMs, endMs) {
+                    .pointerInput(points, history, startMs, endMs) {
                         detectTapGestures { offset ->
-                            selected = nearestTraceIndex(points, startMs, endMs, size.width.toFloat(), offset.x)
+                            selectedMs = traceTimeAt(startMs, endMs, size.width.toFloat(), offset.x)
                         }
                     }
-                    .pointerInput(points, startMs, endMs) {
+                    .pointerInput(points, history, startMs, endMs) {
+                        var lastState: CursorState? = null
                         detectHorizontalDragGestures(
                             onDragStart = { offset ->
-                                selected = nearestTraceIndex(points, startMs, endMs, size.width.toFloat(), offset.x)
+                                val t = traceTimeAt(startMs, endMs, size.width.toFloat(), offset.x)
+                                selectedMs = t
+                                lastState = cursorStateAt(history, t)
                             },
+                            onDragEnd = { lastState = null },
+                            onDragCancel = { lastState = null },
                             onHorizontalDrag = { change, _ ->
-                                selected = nearestTraceIndex(points, startMs, endMs, size.width.toFloat(), change.position.x)
+                                val t = traceTimeAt(startMs, endMs, size.width.toFloat(), change.position.x)
+                                selectedMs = t
+                                val state = cursorStateAt(history, t)
+                                if (state != null) {
+                                    if (lastState != null && state != lastState) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    lastState = state
+                                }
                             },
                         )
                     },
             ) {
                 if (points.size < 2) return@Canvas
                 val topPad = 8.dp.toPx()
-                val bottomPad = 3.dp.toPx()
+                val bandHeight = 8.dp.toPx()
+                val bandTop = size.height - bandHeight
+                val bottom = bandTop - 6.dp.toPx()
                 val left = 0f
                 val right = size.width
-                val bottom = size.height - bottomPad
                 val (lo, hi) = czLevelBounds(points)
                 val levelSpan = (hi - lo).coerceAtLeast(1)
 
@@ -870,38 +802,64 @@ private fun CurrentTrace(
                 drawCircle(CzColors.Cream, radius = 5.3.dp.toPx(), center = e)
                 drawCircle(CzColors.AmberHi, radius = 3.0.dp.toPx(), center = e)
 
-                // inspected point
-                selected?.let { idx ->
-                    if (idx in mapped.indices) {
-                        val m = mapped[idx]
-                        drawLine(
-                            color = CzColors.Cream.copy(alpha = 0.38f),
-                            start = Offset(m.x, 0f),
-                            end = Offset(m.x, size.height),
-                            strokeWidth = 1.dp.toPx(),
+                // state band: 8 dp, same x mapping as the line (colors from docs/DESIGN.md)
+                for (s in stateSpans) {
+                    val x1 = left + ((s.startMs - startMs).toFloat() / span.toFloat()).coerceIn(0f, 1f) * (right - left)
+                    val x2 = left + ((s.endMs - startMs).toFloat() / span.toFloat()).coerceIn(0f, 1f) * (right - left)
+                    if (x2 > x1) {
+                        drawRect(
+                            color = czStateColor(s.state),
+                            topLeft = Offset(x1, bandTop),
+                            size = Size(x2 - x1, bandHeight),
                         )
-                        drawCircle(CzColors.Cream, radius = 3.4.dp.toPx(), center = m)
-                        drawCircle(CzColors.Amber, radius = 1.6.dp.toPx(), center = m)
+                    }
+                }
+
+                // inspected point: the finger's time, not the nearest recorded level point
+                selected?.let { t ->
+                    val x = left + ((t - startMs).toFloat() / span.toFloat()).coerceIn(0f, 1f) * (right - left)
+                    drawLine(
+                        color = CzColors.Cream.copy(alpha = 0.38f),
+                        start = Offset(x, 0f),
+                        end = Offset(x, size.height),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                    val level = traceLevelAt(points, t)
+                    if (level != null) {
+                        val fracY = ((level - lo) / levelSpan.toFloat()).coerceIn(0f, 1f)
+                        val y = bottom - fracY * (bottom - topPad)
+                        drawCircle(CzColors.Cream, radius = 3.4.dp.toPx(), center = Offset(x, y))
+                        drawCircle(CzColors.Amber, radius = 1.6.dp.toPx(), center = Offset(x, y))
                     }
                 }
             }
 
-            selected?.let { idx ->
-                if (idx in points.indices) {
-                    val p = points[idx]
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 0.dp, end = 2.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(CzColors.StageInk.copy(alpha = 0.88f))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    ) {
+            if (selected != null && selectedInfo != null) {
+                val clock = czClock(selected)
+                val firstLine = selectedInfo.levelText?.let { "$clock · $it" } ?: clock
+                Box(
+                    modifier = Modifier
+                        .align(if (fingerOnRight) Alignment.TopStart else Alignment.TopEnd)
+                        .padding(start = if (fingerOnRight) 2.dp else 0.dp, end = if (fingerOnRight) 0.dp else 2.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(CzColors.StageInk.copy(alpha = 0.90f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Column(modifier = Modifier.widthIn(max = if (largeText) 280.dp else 200.dp)) {
                         BasicText(
-                            text = "${czClock(p.timeMs)} · ${p.level}%",
+                            text = firstLine,
                             style = CzType.Readout.copy(color = CzColors.Cream),
                             maxLines = 1,
                         )
+                        selectedInfo.stateLine?.let { line ->
+                            Spacer(Modifier.height(1.dp))
+                            BasicText(
+                                text = line,
+                                style = CzType.ReadoutState.copy(color = CzColors.CreamWarm),
+                                maxLines = if (largeText) 2 else 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -919,37 +877,63 @@ private fun CurrentTrace(
     }
 }
 
-private fun nearestTraceIndex(
-    points: List<CzTracePoint>,
-    startMs: Long,
-    endMs: Long,
-    width: Float,
-    x: Float,
-): Int {
-    if (width <= 0f) return 0
+private fun traceTimeAt(startMs: Long, endMs: Long, width: Float, x: Float): Long {
+    if (width <= 0f) return startMs
     val span = (endMs - startMs).coerceAtLeast(1L)
-    val t = startMs + ((x / width).coerceIn(0f, 1f) * span).toLong()
-    var best = 0
-    var bestDist = Long.MAX_VALUE
+    return startMs + ((x / width).coerceIn(0f, 1f) * span).toLong()
+}
+
+private fun traceLevelAt(points: List<CzTracePoint>, timeMs: Long): Float? {
+    if (points.isEmpty()) return null
+    if (timeMs <= points.first().timeMs) return points.first().level.toFloat()
+    if (timeMs >= points.last().timeMs) return points.last().level.toFloat()
+    var i = 0
+    while (i < points.size - 2 && points[i + 1].timeMs <= timeMs) i++
+    val a = points[i]
+    val b = points[i + 1]
+    val spanT = (b.timeMs - a.timeMs).coerceAtLeast(1L)
+    val frac = ((timeMs - a.timeMs).toFloat() / spanT.toFloat()).coerceIn(0f, 1f)
+    return a.level + (b.level - a.level) * frac
+}
+
+private data class TraceStateSpan(val startMs: Long, val endMs: Long, val state: PowerState)
+
+private fun traceStateSpans(history: HistoryData, startMs: Long, endMs: Long): List<TraceStateSpan> {
+    val points = history.statePoints
+    if (points.isEmpty() || endMs <= startMs) return emptyList()
+    val out = ArrayList<TraceStateSpan>()
     for (i in points.indices) {
-        val d = abs(points[i].timeMs - t)
-        if (d < bestDist) {
-            bestDist = d
-            best = i
+        val p = points[i]
+        if (p.charging) continue
+        val next = if (i + 1 < points.size) points[i + 1].timeMs else endMs
+        val a = maxOf(p.timeMs, startMs)
+        val b = minOf(next, endMs)
+        if (b <= a) continue
+        val state = when {
+            p.screenOn -> PowerState.SCREEN_ON
+            p.running -> PowerState.AWAKE_SCREEN_OFF
+            else -> PowerState.DEEP_SLEEP
+        }
+        val last = out.lastOrNull()
+        if (last != null && last.state == state && last.endMs >= a) {
+            out[out.size - 1] = last.copy(endMs = maxOf(last.endMs, b))
+        } else {
+            out.add(TraceStateSpan(a, b, state))
         }
     }
-    return best
+    return out
 }
 
 // ---------------------------------------------------------------------------
 // Bottom navigation
 // ---------------------------------------------------------------------------
 @Composable
-private fun CurrentNavBar(
+internal fun CurrentNavBar(
     onOpenHome: () -> Unit,
     onOpenApps: () -> Unit,
     onOpenSleep: () -> Unit,
     onOpenBattery: () -> Unit,
+    selectedIndex: Int = 0,
 ) {
     val items = listOf(
         Triple("Home", CzGlyph.Home, onOpenHome),
@@ -969,7 +953,7 @@ private fun CurrentNavBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             for ((index, item) in items.withIndex()) {
-                val selected = index == 0
+                val selected = index == selectedIndex
                 val haptics = LocalHapticFeedback.current
                 val motion = rememberMotionEnabled()
                 val interaction = remember { MutableInteractionSource() }

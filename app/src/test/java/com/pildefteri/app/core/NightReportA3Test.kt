@@ -1,6 +1,7 @@
 package com.pildefteri.app.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -13,85 +14,117 @@ class NightReportA3Test {
     private val zone = ZoneId.systemDefault()
     private val day = LocalDate.of(2026, 12, 26)
 
+    private fun at(hour: Int, minute: Int = 0, plusDays: Long = 0): Long =
+        day.plusDays(plusDays).atTime(LocalTime.of(hour, minute)).atZone(zone).toInstant().toEpochMilli()
+
     @Test
-    fun beforeSixAmDoesNotReportCurrentUnfinishedNight() {
-        val now = day.atTime(2, 0).atZone(zone).toInstant().toEpochMilli()
-        val snapshot = baseSnapshot(history = HistoryData())
+    fun finishedSleepBeforeSixAmIsReported() {
+        val sleepStart = at(22, plusDays = -1)
+        val sleepEnd = at(4)
+        val now = at(4, 20)
+        val snapshot = baseSnapshot(
+            history = HistoryData(
+                statePoints = listOf(
+                    HistoryStatePoint(sleepStart, screenOn = false, running = false),
+                    HistoryStatePoint(sleepEnd, screenOn = true, running = true),
+                ),
+                levelPoints = listOf(
+                    HistoryLevelPoint(sleepStart, 100),
+                    HistoryLevelPoint(sleepEnd, 94),
+                ),
+            ),
+            nowMs = now,
+        )
+        val report = NightReportAnalyzer.analyze(snapshot, now)
+        assertNotNull(report)
+        assertEquals(sleepStart, report!!.startMs)
+        assertEquals(sleepEnd, report.endMs)
+        assertEquals(6, report.lostPct)
+    }
+
+    @Test
+    fun ongoingSleepIsNotReported() {
+        val sleepStart = at(23, plusDays = -1)
+        val now = at(2)
+        val snapshot = baseSnapshot(
+            history = HistoryData(
+                statePoints = listOf(HistoryStatePoint(sleepStart, screenOn = false, running = false)),
+                levelPoints = listOf(
+                    HistoryLevelPoint(sleepStart, 90),
+                    HistoryLevelPoint(now, 86),
+                ),
+            ),
+            nowMs = now,
+        )
         assertNull(NightReportAnalyzer.analyze(snapshot, now))
     }
 
     @Test
-    fun screenUseWinsFromDrainEvenWhenAwakeTimeIsLonger() {
-        val nightStart = day.minusDays(1).atTime(22, 0).atZone(zone).toInstant().toEpochMilli()
-        val deepTo3 = nightStart + hours(5)
-        val awakeTo5 = nightStart + hours(7)
-        val screenTo530 = nightStart + hours(7) + 30L * 60_000L
-        val nightEnd = nightStart + hours(8)
+    fun sleepWindowEndsWhenScreenIsUsedAgain() {
+        val sleepStart = at(22, plusDays = -1)
+        val screenAt5 = at(5)
+        val screenOff530 = at(5, 30)
+        val now = at(8)
         val snapshot = baseSnapshot(
             history = HistoryData(
                 statePoints = listOf(
-                    HistoryStatePoint(nightStart, screenOn = false, running = false),
-                    HistoryStatePoint(deepTo3, screenOn = false, running = true),
-                    HistoryStatePoint(awakeTo5, screenOn = true, running = true),
-                    HistoryStatePoint(screenTo530, screenOn = false, running = false),
-                ),
-                chargePoints = listOf(
-                    HistoryChargePoint(nightStart, 4500),
-                    HistoryChargePoint(deepTo3, 4380),
-                    HistoryChargePoint(awakeTo5, 4280),
-                    HistoryChargePoint(screenTo530, 3905),
-                    HistoryChargePoint(nightEnd, 3885),
+                    HistoryStatePoint(sleepStart, screenOn = false, running = false),
+                    HistoryStatePoint(at(3), screenOn = false, running = true),
+                    HistoryStatePoint(screenAt5, screenOn = true, running = true),
+                    HistoryStatePoint(screenOff530, screenOn = false, running = false),
                 ),
                 levelPoints = listOf(
-                    HistoryLevelPoint(nightStart, 100),
-                    HistoryLevelPoint(nightEnd, 80),
+                    HistoryLevelPoint(sleepStart, 100),
+                    HistoryLevelPoint(screenAt5, 80),
+                    HistoryLevelPoint(now, 80),
                 ),
             ),
-            battery = BatteryInfo(level = 80),
+            nowMs = now,
         )
-        val now = day.atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
         val report = NightReportAnalyzer.analyze(snapshot, now)
         assertNotNull(report)
-        assertEquals("screen use", report!!.likelyCause)
+        assertEquals(sleepStart, report!!.startMs)
+        assertEquals(screenAt5, report.endMs)
         assertEquals(20, report.lostPct)
+        assertFalse(report.chargedWhileSlept)
+        assertNull(report.topWakeReason)
     }
 
     @Test
-    fun highSleepDrainIsNotCalledScreenUse() {
-        val nightStart = day.minusDays(1).atTime(22, 0).atZone(zone).toInstant().toEpochMilli()
-        val screenStart = nightStart + hours(7) + 30L * 60_000L
-        val nightEnd = nightStart + hours(8)
+    fun longSleepBeforeMorningUseIsReported() {
+        val sleepStart = at(22, plusDays = -1)
+        val screenStart = at(5, 30)
+        val now = at(8)
         val snapshot = baseSnapshot(
             history = HistoryData(
                 statePoints = listOf(
-                    HistoryStatePoint(nightStart, screenOn = false, running = false),
+                    HistoryStatePoint(sleepStart, screenOn = false, running = false),
                     HistoryStatePoint(screenStart, screenOn = true, running = true),
                 ),
-                chargePoints = listOf(
-                    HistoryChargePoint(nightStart, 4500),
-                    HistoryChargePoint(screenStart, 3750),
-                    HistoryChargePoint(nightEnd, 3375),
-                ),
                 levelPoints = listOf(
-                    HistoryLevelPoint(nightStart, 100),
-                    HistoryLevelPoint(nightEnd, 80),
+                    HistoryLevelPoint(sleepStart, 100),
+                    HistoryLevelPoint(screenStart, 80),
+                    HistoryLevelPoint(now, 80),
                 ),
             ),
-            battery = BatteryInfo(level = 80),
+            nowMs = now,
         )
-        val now = day.atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
         val report = NightReportAnalyzer.analyze(snapshot, now)
         assertNotNull(report)
-        assertEquals("sleep drain", report!!.likelyCause)
+        assertEquals(sleepStart, report!!.startMs)
+        assertEquals(screenStart, report.endMs)
+        assertEquals(20, report.lostPct)
+        assertEquals(20.0 / 7.5, report.pctPerHour, 0.001)
+        assertFalse(report.chargedWhileSlept)
+        assertNull(report.topWakeReason)
     }
-
-    private fun hours(n: Int): Long = n * 3_600_000L
 
     private fun baseSnapshot(
         history: HistoryData,
+        nowMs: Long,
         battery: BatteryInfo = BatteryInfo(level = 80),
     ): DeviceSnapshot = DeviceSnapshot(
-        readAtMs = day.atTime(8, 0).atZone(zone).toInstant().toEpochMilli(),
+        readAtMs = nowMs,
         mode = AccessMode.DIRECT,
         readerUid = 10565,
         history = history,

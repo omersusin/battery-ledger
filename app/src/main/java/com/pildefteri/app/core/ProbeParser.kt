@@ -51,7 +51,10 @@ object ProbeParser {
     )
 
     private enum class BsSection { HISTORY, SUMMARY, EPU, OTHER }
-    private enum class Section { PREAMBLE, UID, BATTERYSTATS, ALARM, POWER, DEVICEIDLE, BATTERY, THERMAL, SYSFS, MODULES, SETTINGS }
+    private enum class Section {
+        PREAMBLE, UID, BATTERYSTATS, CHECKIN, USAGE, ALARM, POWER, DEVICEIDLE,
+        BATTERY, THERMAL, SYSFS, MODULES, SETTINGS,
+    }
 
     private class UidBuilder(val uid: Int, val powerMah: Double) {
         var fgMs: Long? = null
@@ -79,6 +82,8 @@ object ProbeParser {
         var readerUid: Int? = null
         var section = Section.PREAMBLE
         var bsSection = BsSection.HISTORY
+        var sawCheckin = false
+        val checkin = CheckinCollector()
 
         var historyMemoryUsed: Int? = null
         var historyMemoryCapacity: Int? = null
@@ -238,6 +243,39 @@ object ProbeParser {
                 return builder
             }
             return null
+        }
+
+        fun parseEpuLine(rawLine: String) {
+            val trimmed = rawLine.trim()
+            if (trimmed.startsWith("Capacity:")) {
+                val m = epuTotalsRegex.find(trimmed)
+                if (m != null) {
+                    summaryCapacityMah = m.groupValues[1].toDoubleOrNull()
+                    computedDrainMah = m.groupValues[2].toDoubleOrNull()
+                    actualDrainMah = m.groupValues[3].toDoubleOrNull()
+                }
+            } else {
+                val newUid = parseUidLine(trimmed)
+                if (newUid != null) {
+                    finalizeUid()
+                    currentUid = newUid
+                } else {
+                    val builder = currentUid
+                    if (builder != null && trimmed.contains('=')) {
+                        when {
+                            trimmed.startsWith("(on battery, screen on)") -> {
+                                builder.screenOn.putAll(mergeComponents(builder.screenOn, trimmed))
+                            }
+                            trimmed.startsWith("(on battery, screen off/doze)") -> {
+                                builder.screenOff.putAll(mergeComponents(builder.screenOff, trimmed))
+                            }
+                            !trimmed.startsWith("(") -> {
+                                builder.components.putAll(mergeComponents(builder.components, trimmed))
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         fun parseOpenBatteryStatsLine(rawLine: String) {
@@ -465,37 +503,7 @@ object ProbeParser {
                     }
                 }
                 BsSection.SUMMARY -> parseSummaryLine(trimmed)
-                BsSection.EPU -> {
-                    if (trimmed.startsWith("Capacity:")) {
-                        val m = epuTotalsRegex.find(trimmed)
-                        if (m != null) {
-                            summaryCapacityMah = m.groupValues[1].toDoubleOrNull()
-                            computedDrainMah = m.groupValues[2].toDoubleOrNull()
-                            actualDrainMah = m.groupValues[3].toDoubleOrNull()
-                        }
-                    } else {
-                        val newUid = parseUidLine(trimmed)
-                        if (newUid != null) {
-                            finalizeUid()
-                            currentUid = newUid
-                        } else {
-                            val builder = currentUid
-                            if (builder != null && trimmed.contains('=')) {
-                                when {
-                                    trimmed.startsWith("(on battery, screen on)") -> {
-                                        builder.screenOn.putAll(mergeComponents(builder.screenOn, trimmed))
-                                    }
-                                    trimmed.startsWith("(on battery, screen off/doze)") -> {
-                                        builder.screenOff.putAll(mergeComponents(builder.screenOff, trimmed))
-                                    }
-                                    !trimmed.startsWith("(") -> {
-                                        builder.components.putAll(mergeComponents(builder.components, trimmed))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                BsSection.EPU -> parseEpuLine(trimmed)
                 BsSection.OTHER -> Unit
             }
         }
@@ -512,6 +520,17 @@ object ProbeParser {
                         finalizeUid()
                         section = Section.BATTERYSTATS
                         bsSection = BsSection.HISTORY
+                        continue
+                    }
+                    AccessCoordinator.MARK_CHECKIN -> {
+                        finalizeUid()
+                                        sawCheckin = true
+                        section = Section.CHECKIN
+                        continue
+                    }
+                    AccessCoordinator.MARK_USAGE -> {
+                        finalizeUid()
+                        section = Section.USAGE
                         continue
                     }
                     AccessCoordinator.MARK_ALARM -> {
@@ -551,6 +570,8 @@ object ProbeParser {
                 when (section) {
                     Section.UID -> if (readerUid == null) readerUid = line.trim().toIntOrNull()
                     Section.BATTERYSTATS -> parseOpenBatteryStatsLine(line)
+                    Section.CHECKIN -> checkin.consume(line)
+                    Section.USAGE -> parseEpuLine(line)
                     Section.BATTERY -> {
                         val t = line.trim()
                         when {
@@ -706,12 +727,12 @@ object ProbeParser {
             }
         }
         finalizeUid()
+        val checkinResult = if (sawCheckin) checkin.result() else null
 
-        val snapshot = DeviceSnapshot(
-            readAtMs = readAtMs,
-            mode = mode,
-            readerUid = readerUid,
-            history = HistoryData(
+        val history = if (checkinResult != null) {
+            checkinResult.history
+        } else {
+            HistoryData(
                 memoryUsedKb = historyMemoryUsed,
                 memoryCapacityKb = historyMemoryCapacity,
                 statePoints = statePoints,
@@ -726,8 +747,21 @@ object ProbeParser {
                 wakeEvents = wakeEvents,
                 temperaturePoints = temperaturePoints,
                 healthStatus = healthStatus,
-            ),
-            summary = CycleSummary(
+            )
+        }
+        val summary = if (checkinResult != null) {
+            val cp = checkinResult.summary
+            CycleSummary(
+                startClockMs = cp.startClockMs ?: summaryStartClockMs,
+                capacityMah = summaryCapacityMah ?: cp.capacityMah,
+                computedDrainMah = computedDrainMah ?: cp.computedDrainMah,
+                actualDrainMah = actualDrainMah ?: cp.actualDrainMah,
+                dischargeMah = cp.dischargeMah ?: dischargeMah,
+                screenOffDischargeMah = cp.screenOffDischargeMah ?: screenOffDischargeMah,
+                screenOnDischargeMah = cp.screenOnDischargeMah ?: screenOnDischargeMah,
+            )
+        } else {
+            CycleSummary(
                 startClockMs = summaryStartClockMs,
                 capacityMah = summaryCapacityMah,
                 computedDrainMah = computedDrainMah,
@@ -735,7 +769,14 @@ object ProbeParser {
                 dischargeMah = dischargeMah,
                 screenOffDischargeMah = screenOffDischargeMah,
                 screenOnDischargeMah = screenOnDischargeMah,
-            ),
+            )
+        }
+        val snapshot = DeviceSnapshot(
+            readAtMs = readAtMs,
+            mode = mode,
+            readerUid = readerUid,
+            history = history,
+            summary = summary,
             uids = uids,
             battery = battery,
             settings = settings,
@@ -745,8 +786,8 @@ object ProbeParser {
             ),
             alarms = alarms,
             modules = modules,
-            partialWakeLocks = partialWakeLocks,
-            kernelWakeLocks = kernelWakeLocks,
+            partialWakeLocks = checkinResult?.partialWakeLocks ?: partialWakeLocks,
+            kernelWakeLocks = checkinResult?.kernelWakeLocks ?: kernelWakeLocks,
         )
         return ParsedProbe(readerUid = readerUid, snapshot = snapshot)
     }

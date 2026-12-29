@@ -5,6 +5,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
+import com.pildefteri.app.core.NightReport
 import com.pildefteri.app.core.PeriodAnalysis
 import com.pildefteri.app.core.PeriodKind
 import com.pildefteri.app.core.PowerState
@@ -261,6 +262,27 @@ internal fun czTracePoints(analysis: PeriodAnalysis?): List<CzTracePoint> {
         } else emptyList()
     }
 }
+
+internal fun czSleepRange(startMs: Long, endMs: Long): String {
+    val zone = ZoneId.systemDefault()
+    val s = Instant.ofEpochMilli(startMs).atZone(zone)
+    val e = Instant.ofEpochMilli(endMs).atZone(zone)
+    val clock = DateTimeFormatter.ofPattern("HH:mm", CZ_LOCALE)
+    return if (s.toLocalDate() == e.toLocalDate()) {
+        "${clock.format(s)}–${clock.format(e)}"
+    } else {
+        val day = DateTimeFormatter.ofPattern("MMM d HH:mm", CZ_LOCALE)
+        "${day.format(s)}–${clock.format(e)}"
+    }
+}
+
+internal fun czSleepLossLine(report: NightReport): String =
+    if (report.chargedWhileSlept) {
+        "Charged while you slept"
+    } else {
+        val perHour = String.format(CZ_LOCALE, "%.1f", report.pctPerHour)
+        "${report.lostPct}% lost · $perHour%/h"
+    }
 
 internal fun czLevelBounds(points: List<CzTracePoint>): Pair<Int, Int> {
     if (points.isEmpty()) return 0 to 100

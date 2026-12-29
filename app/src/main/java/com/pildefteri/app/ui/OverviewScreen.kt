@@ -12,36 +12,22 @@ import android.content.res.Configuration
 import android.os.Build
 import android.view.ContextThemeWrapper
 import android.widget.Toast
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -53,19 +39,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -75,14 +50,12 @@ import androidx.core.view.WindowCompat
 import com.pildefteri.app.core.AccessCoordinator
 import com.pildefteri.app.core.AccessMode
 import com.pildefteri.app.core.AccessOutcome
-import com.pildefteri.app.core.AppShare
 import com.pildefteri.app.core.BatteryRepository
 import com.pildefteri.app.core.BatteryWidgetProvider
 import com.pildefteri.app.core.DeviceSnapshot
 import com.pildefteri.app.core.LiveBatteryReader
 import com.pildefteri.app.core.LiveBatteryStatus
 import com.pildefteri.app.core.LoadResult
-import com.pildefteri.app.core.NightReportAnalyzer
 import com.pildefteri.app.core.PeriodAnalysis
 import com.pildefteri.app.core.PeriodKind
 import com.pildefteri.app.core.PeriodSelection
@@ -93,7 +66,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Calendar
 import java.util.Locale
-import kotlin.math.min
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 
@@ -104,25 +76,26 @@ private const val TAB_BATTERY = "pil"
 
 private val enLocale = Locale.US
 
-private const val RESUME_RELOAD_MIN_INTERVAL_MS = 60_000L
-private const val AUTO_RELOAD_MIN_GAP_MS = 45_000L
+private const val RESUME_RELOAD_MIN_INTERVAL_MS = 20_000L
+private const val AUTO_RELOAD_MIN_GAP_MS = 60_000L
 private const val POWER_RELOAD_DEBOUNCE_MS = 2_500L
-private const val LEVEL_RELOAD_DELTA_PCT = 4
-private const val LEVEL_RELOAD_MIN_INTERVAL_MS = 120_000L
+private const val CHARGING_RELOAD_INTERVAL_MS = 60_000L
 
 @Composable
 fun PilDefteriApp(
     repository: BatteryRepository,
     coordinator: AccessCoordinator,
     forceMode: AccessMode?,
+    forceSetup: Boolean = false,
+    initialCachedSnapshot: DeviceSnapshot? = null,
 ) {
     val appContext = LocalContext.current.applicationContext
     val lifecycleOwner = LocalLifecycleOwner.current
     var loadTrigger by remember { mutableIntStateOf(0) }
     var isLoading by remember { mutableStateOf(true) }
     var result by remember { mutableStateOf<LoadResult?>(null) }
-    var cachedSnapshot by remember { mutableStateOf<DeviceSnapshot?>(null) }
-    var cacheChecked by remember { mutableStateOf(false) }
+    var cachedSnapshot by remember { mutableStateOf(initialCachedSnapshot) }
+    var cacheChecked by remember { mutableStateOf(initialCachedSnapshot != null) }
     var firstResume by remember { mutableStateOf(true) }
     var selectedTab by rememberSaveable { mutableStateOf(TAB_OVERVIEW) }
     var liveStatus by remember { mutableStateOf<LiveBatteryStatus?>(null) }
@@ -150,8 +123,10 @@ fun PilDefteriApp(
     }
 
     LaunchedEffect(Unit) {
-        cachedSnapshot = repository.loadCachedSnapshot()
-        cacheChecked = true
+        if (!cacheChecked) {
+            cachedSnapshot = repository.loadCachedSnapshot()
+            cacheChecked = true
+        }
     }
 
     LaunchedEffect(loadTrigger, forceMode) {
@@ -166,10 +141,10 @@ fun PilDefteriApp(
         }
     }
 
-    // Visible-only receiver: no service, no polling, no wakelock. Live level and charging
-    // state come from system broadcasts; history/app data is re-read only on power events,
-    // on a 4% level change while discharging (at most once per 2 minutes) or on resume
-    // after at least 60 seconds.
+    // Visible-only receiver: no service, no polling loop, no wakelock. Live level and charging
+    // state come from system broadcasts. Recorded data re-reads automatically on power events,
+    // on any level change, or every minute while charging, with a 60 s minimum gap between
+    // reads; returning to the app also refreshes it when the last read is older than 20 s.
     LaunchedEffect(lifecycleOwner, appContext) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             liveStatus = LiveBatteryReader.readStatus(appContext)
@@ -185,20 +160,18 @@ fun PilDefteriApp(
                         Intent.ACTION_BATTERY_CHANGED -> {
                             val status = LiveBatteryReader.readStatusFromIntent(intent, now) ?: return
                             liveStatus = status
-                            if (!status.charging) {
-                                val baseline = baselineLevelPct
-                                val level = status.levelPct
-                                if (baseline != null && level != null &&
-                                    kotlin.math.abs(level - baseline) >= LEVEL_RELOAD_DELTA_PCT &&
-                                    now - lastLoadStartedAt >= LEVEL_RELOAD_MIN_INTERVAL_MS
-                                ) {
-                                    val target = maxOf(
-                                        now + POWER_RELOAD_DEBOUNCE_MS,
-                                        lastLoadStartedAt + AUTO_RELOAD_MIN_GAP_MS,
-                                    )
-                                    val current = autoReloadAt
-                                    autoReloadAt = if (current == null) target else maxOf(current, target)
-                                }
+                            val baseline = baselineLevelPct
+                            val level = status.levelPct
+                            val levelChanged = baseline != null && level != null && level != baseline
+                            val chargingDue = status.charging &&
+                                now - lastLoadStartedAt >= CHARGING_RELOAD_INTERVAL_MS
+                            if (levelChanged || chargingDue) {
+                                val target = maxOf(
+                                    now + POWER_RELOAD_DEBOUNCE_MS,
+                                    lastLoadStartedAt + AUTO_RELOAD_MIN_GAP_MS,
+                                )
+                                val current = autoReloadAt
+                                autoReloadAt = if (current == null) target else maxOf(current, target)
                             }
                         }
                         Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED -> {
@@ -243,11 +216,17 @@ fun PilDefteriApp(
 
     val snapshot = result?.snapshot ?: cachedSnapshot
     val showingSaved = result?.snapshot == null && cachedSnapshot != null
-    val refreshNote = if (showingSaved && isLoading && snapshot != null) {
-        "Saved ${formatTimeOfDay(snapshot.readAtMs)} · updating"
-    } else null
-    val displayAccess = result?.access ?: cachedSnapshot?.let {
-        AccessOutcome(mode = it.mode, readerUid = it.readerUid)
+    val loadFailed = result != null && (result?.access?.ok != true || result?.snapshot == null)
+    val refreshNote = when {
+        snapshot == null -> null
+        showingSaved && isLoading -> "Saved ${formatTimeOfDay(snapshot.readAtMs)} · updating"
+        showingSaved && loadFailed -> "Couldn't refresh · saved ${formatTimeOfDay(snapshot.readAtMs)}"
+        else -> null
+    }
+    val displayAccess = if (loadFailed) {
+        cachedSnapshot?.let { AccessOutcome(mode = it.mode, readerUid = it.readerUid) }
+    } else {
+        result?.access ?: cachedSnapshot?.let { AccessOutcome(mode = it.mode, readerUid = it.readerUid) }
     }
     val selection = remember(periodKindName, customStartMs, customEndMs) {
         when (PeriodKind.valueOf(periodKindName)) {
@@ -289,18 +268,38 @@ fun PilDefteriApp(
         }
     }
 
-    val overviewReady = selectedTab == TAB_OVERVIEW &&
-        snapshot != null && displayAccess != null &&
-        (result == null || (result?.access?.ok == true && result?.snapshot != null))
+    val hasContent = snapshot != null && displayAccess != null
+    val overviewReady = selectedTab == TAB_OVERVIEW && hasContent
+    val appsReady = selectedTab == TAB_APPS && hasContent
+    val sleepReady = selectedTab == TAB_SLEEP && hasContent
+    val batteryReady = selectedTab == TAB_BATTERY && hasContent
+    val showSetup = forceSetup || (result != null && result?.access?.ok != true && snapshot == null)
     val view = LocalView.current
     SideEffect {
         val activity = view.context.findActivity() ?: return@SideEffect
         val controller = WindowCompat.getInsetsController(activity.window, view)
-        controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = overviewReady
+        val lightPaper = appsReady || sleepReady || batteryReady
+        controller.isAppearanceLightStatusBars = lightPaper && !showSetup
+        controller.isAppearanceLightNavigationBars = (overviewReady || lightPaper) && !showSetup
+    }
+    val stopApps: suspend (List<String>) -> StopAppResult = { packages ->
+        var outcome = StopAppResult(true)
+        for (pkg in packages) {
+            val one = coordinator.stopApp(pkg)
+            if (!one.ok) {
+                outcome = one
+                break
+            }
+        }
+        outcome
     }
 
-    if (overviewReady && snapshot != null && displayAccess != null) {
+    if (showSetup) {
+        SetupScreen(
+            isRetrying = isLoading,
+            onRetry = { loadTrigger++ },
+        )
+    } else if (overviewReady && snapshot != null && displayAccess != null) {
         CurrentHome(
             snapshot = snapshot,
             analysis = analysis,
@@ -310,7 +309,6 @@ fun PilDefteriApp(
             periodKind = PeriodKind.valueOf(periodKindName),
             customStartMs = customStartMs,
             customEndMs = customEndMs,
-            refreshNote = refreshNote,
             onPeriodSelected = { kind -> periodKindName = kind.name },
             onCustomSelected = { start, end ->
                 customStartMs = start
@@ -321,126 +319,75 @@ fun PilDefteriApp(
             onOpenSleep = { selectedTab = TAB_SLEEP },
             onOpenBattery = { selectedTab = TAB_BATTERY },
         )
+    } else if (appsReady && snapshot != null) {
+        CurrentApps(
+            snapshot = snapshot,
+            analysis = analysis,
+            fallbackAnalysis = fallbackAnalysis,
+            periodKind = PeriodKind.valueOf(periodKindName),
+            customStartMs = customStartMs,
+            customEndMs = customEndMs,
+            refreshNote = refreshNote,
+            onStopApp = stopApps,
+            onPeriodSelected = { kind -> periodKindName = kind.name },
+            onCustomSelected = { start, end ->
+                customStartMs = start
+                customEndMs = end
+                periodKindName = PeriodKind.CUSTOM.name
+            },
+            onOpenHome = { selectedTab = TAB_OVERVIEW },
+            onOpenSleep = { selectedTab = TAB_SLEEP },
+            onOpenBattery = { selectedTab = TAB_BATTERY },
+        )
+    } else if (sleepReady && snapshot != null) {
+        CurrentSleep(
+            snapshot = snapshot,
+            analysis = analysis,
+            periodKind = PeriodKind.valueOf(periodKindName),
+            customStartMs = customStartMs,
+            customEndMs = customEndMs,
+            refreshNote = refreshNote,
+            onPeriodSelected = { kind -> periodKindName = kind.name },
+            onCustomSelected = { start, end ->
+                customStartMs = start
+                customEndMs = end
+                periodKindName = PeriodKind.CUSTOM.name
+            },
+            onOpenHome = { selectedTab = TAB_OVERVIEW },
+            onOpenApps = { selectedTab = TAB_APPS },
+            onOpenBattery = { selectedTab = TAB_BATTERY },
+        )
+    } else if (batteryReady && snapshot != null) {
+        CurrentBattery(
+            snapshot = snapshot,
+            analysis = analysis,
+            cycleSnapshots = cycleSnapshots,
+            periodKind = PeriodKind.valueOf(periodKindName),
+            customStartMs = customStartMs,
+            customEndMs = customEndMs,
+            refreshNote = refreshNote,
+            onPeriodSelected = { kind -> periodKindName = kind.name },
+            onCustomSelected = { start, end ->
+                customStartMs = start
+                customEndMs = end
+                periodKindName = PeriodKind.CUSTOM.name
+            },
+            onOpenHome = { selectedTab = TAB_OVERVIEW },
+            onOpenApps = { selectedTab = TAB_APPS },
+            onOpenSleep = { selectedTab = TAB_SLEEP },
+        )
     } else {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(PdColors.Background),
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                when {
-                    result != null && !result!!.access.ok -> CenteredMessage(
-                        title = "Battery Ledger",
-                        message = result!!.access.errorMessage ?: "Could not access battery data.",
-                    )
-
-                    result != null && result!!.snapshot == null -> CenteredMessage(
-                        title = "Battery Ledger",
-                        message = if (result!!.parseFailed) {
-                            "Could not parse battery data."
-                        } else {
-                            "Could not read battery data."
-                        },
-                    )
-
-                    snapshot == null || displayAccess == null -> CenteredMessage(
-                        title = "Battery Ledger",
-                        message = if (!isLoading && cacheChecked && result == null) {
-                            "Could not read battery data."
-                        } else {
-                            "Reading data..."
-                        },
-                    )
-
-                    selectedTab == TAB_APPS -> AppsTab(
-                        snapshot = snapshot,
-                        analysis = analysis,
-                        fallbackAnalysis = fallbackAnalysis,
-                        periodKind = PeriodKind.valueOf(periodKindName),
-                        customStartMs = customStartMs,
-                        customEndMs = customEndMs,
-                        refreshNote = refreshNote,
-                        onStopApp = { packages ->
-                            var outcome = StopAppResult(true)
-                            for (pkg in packages) {
-                                val one = coordinator.stopApp(pkg)
-                                if (!one.ok) {
-                                    outcome = one
-                                    break
-                                }
-                            }
-                            outcome
-                        },
-                        onPeriodSelected = { kind -> periodKindName = kind.name },
-                        onCustomSelected = { start, end ->
-                            customStartMs = start
-                            customEndMs = end
-                            periodKindName = PeriodKind.CUSTOM.name
-                        },
-                    )
-
-                    selectedTab == TAB_SLEEP -> SleepTab(
-                        snapshot = snapshot,
-                        analysis = analysis,
-                        periodKind = PeriodKind.valueOf(periodKindName),
-                        customStartMs = customStartMs,
-                        customEndMs = customEndMs,
-                        refreshNote = refreshNote,
-                        onPeriodSelected = { kind -> periodKindName = kind.name },
-                        onCustomSelected = { start, end ->
-                            customStartMs = start
-                            customEndMs = end
-                            periodKindName = PeriodKind.CUSTOM.name
-                        },
-                    )
-
-                    selectedTab == TAB_BATTERY -> BatteryTab(
-                        snapshot = snapshot,
-                        analysis = analysis,
-                        cycleSnapshots = cycleSnapshots,
-                        periodKind = PeriodKind.valueOf(periodKindName),
-                        customStartMs = customStartMs,
-                        customEndMs = customEndMs,
-                        refreshNote = refreshNote,
-                        onPeriodSelected = { kind -> periodKindName = kind.name },
-                        onCustomSelected = { start, end ->
-                            customStartMs = start
-                            customEndMs = end
-                            periodKindName = PeriodKind.CUSTOM.name
-                        },
-                    )
-
-                    else -> OverviewHome(
-                        snapshot = snapshot,
-                        analysis = analysis,
-                        fallbackAnalysis = fallbackAnalysis,
-                        liveStatus = liveStatus,
-                        access = displayAccess,
-                        periodKind = PeriodKind.valueOf(periodKindName),
-                        customStartMs = customStartMs,
-                        customEndMs = customEndMs,
-                        refreshNote = refreshNote,
-                        onPeriodSelected = { kind ->
-                            periodKindName = kind.name
-                        },
-                        onCustomSelected = { start, end ->
-                            customStartMs = start
-                            customEndMs = end
-                            periodKindName = PeriodKind.CUSTOM.name
-                        },
-                        onOpenApps = { selectedTab = TAB_APPS },
-                    )
-                }
-            }
-            LedgerDock(
-                selectedTab = selectedTab,
-                onSelect = { selectedTab = it },
-            )
+        val message = when {
+            result != null && !result!!.access.ok && snapshot == null ->
+                result!!.access.errorMessage ?: "Could not access battery data."
+            result != null && result!!.snapshot == null && snapshot == null ->
+                if (result!!.parseFailed) "Could not parse battery data." else "Could not read battery data."
+            snapshot == null || displayAccess == null ->
+                if (!isLoading && cacheChecked && result == null) "Could not read battery data."
+                else "Reading battery history…"
+            else -> "Reading battery history…"
         }
+        CurrentLoadingScreen(message = message)
     }
 }
 
@@ -454,623 +401,63 @@ private fun Context.findActivity(): Activity? {
 }
 
 @Composable
-private fun OverviewTab(
-    snapshot: DeviceSnapshot,
-    analysis: PeriodAnalysis?,
-    access: AccessOutcome,
-    periodKind: PeriodKind,
-    customStartMs: Long,
-    customEndMs: Long,
-    refreshNote: String?,
-    onPeriodSelected: (PeriodKind) -> Unit,
-    onCustomSelected: (Long, Long) -> Unit,
-) {
+private fun CurrentLoadingScreen(message: String) {
     val context = LocalContext.current
-    val scrollState = rememberScrollState()
-
-    Column(
+    val live = remember {
+        runCatching { LiveBatteryReader.readStatus(context.applicationContext) }.getOrNull()
+    }
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .windowInsetsPadding(
-                WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-            )
-            .verticalScroll(scrollState)
-            .padding(horizontal = PdDimens.screenHorizontal)
-            .padding(top = PdDimens.screenTop, bottom = 28.dp),
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    listOf(CzColors.StageTop, CzColors.StageMid, CzColors.StageBot)
+                )
+            ),
     ) {
-        PeriodButtons(
-            selected = periodKind,
-            onSelect = { kind ->
-                if (kind == PeriodKind.CUSTOM) {
-                    openCustomPeriodPicker(context, customStartMs, customEndMs, onCustomSelected)
-                } else {
-                    onPeriodSelected(kind)
-                }
-            },
-        )
-        if (refreshNote != null) {
-            Spacer(Modifier.height(8.dp))
-            BasicText(
-                text = refreshNote,
-                style = PdType.ColumnPercent.copy(color = PdColors.Secondary),
-            )
-        }
-
-        Spacer(Modifier.height(PdDimens.sectionGap))
-        BasicText(
-            text = headlineText(analysis),
-            style = PdType.OverviewHeadline.copy(color = PdColors.Text),
-        )
-        Spacer(Modifier.height(PdDimens.smallGap))
-        BasicText(
-            text = secondaryText(analysis),
-            style = PdType.Secondary.copy(color = PdColors.Secondary),
-        )
-        val remainingText = estimatedRemainingText(analysis)
-        if (remainingText != null) {
-            Spacer(Modifier.height(4.dp))
-            BasicText(
-                text = remainingText,
-                style = PdType.Secondary.copy(color = PdColors.Secondary),
-            )
-        }
-        var whyExpanded by rememberSaveable { mutableStateOf(false) }
-        Spacer(Modifier.height(2.dp))
-        Box(
+        Column(
             modifier = Modifier
-                .heightIn(min = 44.dp)
-                .clickable(role = Role.Button) { whyExpanded = !whyExpanded },
-            contentAlignment = Alignment.CenterStart,
+                .fillMaxSize()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                )
+                .padding(horizontal = 24.dp)
+                .padding(top = 20.dp),
         ) {
-            BasicText(
-                text = if (whyExpanded) "Why this number? Hide" else "Why this number?",
-                style = PdType.ColumnPercent.copy(color = PdColors.Secondary),
-            )
-        }
-        if (whyExpanded) {
-            BasicText(
-                text = whyExplanation(analysis),
-                style = PdType.ColumnPercent.copy(color = PdColors.Secondary),
-            )
-        }
-
-        val nightReport = remember(snapshot.readAtMs, periodKind) {
-            if (periodKind == PeriodKind.UNPLUGGED) {
-                NightReportAnalyzer.analyze(snapshot, snapshot.readAtMs)
-            } else null
-        }
-        val boxText = nightReport?.text ?: screenOffSentence(context, analysis)
-        if (boxText != null) {
-            Spacer(Modifier.height(18.dp))
-            TintedBox(text = boxText)
-            Spacer(Modifier.height(PdDimens.sectionGap))
-        } else {
-            Spacer(Modifier.height(18.dp))
-        }
-        OverviewBatteryGraph(
-            snapshot = snapshot,
-            analysis = analysis,
-        )
-
-        Spacer(Modifier.height(18.dp))
-        StateColumns(analysis)
-
-        Spacer(Modifier.height(24.dp))
-        BasicText(
-            text = "Top consumers (estimated)",
-            style = PdType.SectionTitle.copy(color = PdColors.Text),
-        )
-        Spacer(Modifier.height(4.dp))
-        BasicText(
-            text = "Percentages are shares of estimated app use.",
-            style = PdType.ColumnPercent.copy(color = PdColors.Secondary),
-        )
-        Spacer(Modifier.height(6.dp))
-        TopApps(
-            analysis = analysis,
-            accessMode = access.mode,
-        )
-    }
-}
-
-@Composable
-internal fun PeriodButtons(
-    selected: PeriodKind,
-    onSelect: (PeriodKind) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        PdPeriodButton(
-            label = "Since unplugged",
-            selected = selected == PeriodKind.UNPLUGGED,
-            onClick = { onSelect(PeriodKind.UNPLUGGED) },
-            modifier = Modifier.weight(1f),
-        )
-        PdPeriodButton(
-            label = "Full charge",
-            selected = selected == PeriodKind.FULL_CHARGE,
-            onClick = { onSelect(PeriodKind.FULL_CHARGE) },
-            modifier = Modifier.weight(1f),
-        )
-        PdPeriodButton(
-            label = "Custom",
-            selected = selected == PeriodKind.CUSTOM,
-            onClick = { onSelect(PeriodKind.CUSTOM) },
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-private fun PdPeriodButton(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val bg = if (selected || pressed) PdColors.ActiveTab else PdColors.Surface
-    val fg = if (selected || pressed) PdColors.Ink else PdColors.Secondary
-    Box(
-        modifier = modifier
-            .heightIn(min = PdDimens.buttonHeight)
-            .clip(RoundedCornerShape(PdDimens.periodButtonRadius))
-            .background(bg)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { this.selected = selected }
-            .padding(horizontal = 6.dp, vertical = 9.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        BasicText(
-            text = label,
-            style = PdType.Period.copy(color = fg, textAlign = TextAlign.Center),
-        )
-    }
-}
-
-@Composable
-private fun TintedBox(text: String) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(PdDimens.tintedBoxRadius))
-            .background(PdColors.TintedBox)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-    ) {
-        BasicText(
-            text = text,
-            style = PdType.TintedBox.copy(color = PdColors.Text),
-        )
-    }
-}
-
-@Composable
-private fun BatteryGraph(analysis: PeriodAnalysis?) {
-    val start = analysis?.startMs
-    val end = analysis?.endMs
-    val series = analysis?.levelSeries.orEmpty()
-    val segments = analysis?.stateSegments.orEmpty()
-    val startLevel = analysis?.startLevel
-    val endLevel = analysis?.endLevel
-    val description = if (start != null && end != null && series.size >= 2) {
-        "Battery level graph. Start ${startLevel?.let { "$it%" } ?: "unknown"}, end ${endLevel?.let { "$it%" } ?: "unknown"}."
-    } else {
-        "No data for the battery level graph."
-    }
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(PdDimens.graphHeight),
-        ) {
-            val leftLabelWidth = 46.dp
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .semantics { contentDescription = description },
-            ) {
-                val left = leftLabelWidth.toPx()
-                val right = 2.dp.toPx()
-                val top = 8.dp.toPx()
-                val bottom = 8.dp.toPx()
-                val graphWidth = (size.width - left - right).coerceAtLeast(1f)
-                val graphHeight = (size.height - top - bottom).coerceAtLeast(1f)
-                if (start != null && end != null && end > start && series.size >= 2) {
-                    val span = (end - start).toFloat()
-                    val path = Path()
-                    series.forEachIndexed { index, point ->
-                        val fx = ((point.timeMs - start).toFloat() / span).coerceIn(0f, 1f)
-                        val fy = ((100 - point.level).toFloat() / 100f).coerceIn(0f, 1f)
-                        val x = left + fx * graphWidth
-                        val y = top + fy * graphHeight
-                        if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                    }
-                    drawPath(
-                        path = path,
-                        color = PdColors.Text,
-                        style = Stroke(
-                            width = 2.5.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                        ),
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LedgerBrandMark()
+                Spacer(Modifier.width(8.dp))
+                BasicText(
+                    text = "Battery Ledger",
+                    style = CzType.Period.copy(color = CzColors.Cream),
+                )
+            }
+            Spacer(Modifier.height(28.dp))
+            val level = live?.levelPct
+            if (level != null) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    BasicText(
+                        text = level.toString(),
+                        style = CzType.HeroNumber.copy(color = CzColors.Cream),
                     )
-                    val last = series.last()
-                    val lx = left + ((last.timeMs - start).toFloat() / span).coerceIn(0f, 1f) * graphWidth
-                    val ly = top + ((100 - last.level).toFloat() / 100f).coerceIn(0f, 1f) * graphHeight
-                    drawCircle(color = PdColors.Text, radius = 3.dp.toPx(), center = Offset(lx, ly))
+                    BasicText(
+                        text = "%",
+                        style = CzType.HeroUnit.copy(color = CzColors.Cream),
+                    )
                 }
-            }
-            if (analysis != null && (start == null || end == null || series.size < 2)) {
+                Spacer(Modifier.height(4.dp))
                 BasicText(
-                    text = "No battery level data for this period.",
-                    style = PdType.AxisLabel.copy(
-                        color = PdColors.Secondary,
-                        textAlign = TextAlign.Center,
-                    ),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(start = 46.dp, end = 2.dp),
+                    text = if (live.charging) "Charging" else "On battery",
+                    style = CzType.HeroMeta.copy(color = CzColors.Cream),
                 )
+                Spacer(Modifier.height(20.dp))
             }
             BasicText(
-                text = "100%",
-                style = PdType.AxisLabel.copy(color = PdColors.Secondary),
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(top = 2.dp),
-            )
-            BasicText(
-                text = "0%",
-                style = PdType.AxisLabel.copy(color = PdColors.Secondary),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(bottom = 2.dp),
-            )
-        }
-        StateStrip(
-            segments = segments,
-            startMs = start,
-            endMs = end,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 46.dp, end = 2.dp)
-                .height(PdDimens.stateStripHeight),
-        )
-        Spacer(Modifier.height(6.dp))
-        if (start != null && end != null) {
-            val span = end - start
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 46.dp, end = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                BasicText(
-                    text = formatAxisTime(start, span),
-                    style = PdType.AxisLabel.copy(color = PdColors.Secondary),
-                    modifier = Modifier.weight(1f),
-                )
-                BasicText(
-                    text = formatAxisTime(end, span),
-                    style = PdType.AxisLabel.copy(color = PdColors.Secondary, textAlign = TextAlign.End),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        } else {
-            BasicText(
-                text = "No time data",
-                style = PdType.AxisLabel.copy(color = PdColors.Secondary),
-                modifier = Modifier.padding(start = 46.dp),
+                text = message,
+                style = CzType.Support.copy(color = CzColors.StageSec),
             )
         }
     }
-}
-
-@Composable
-private fun StateStrip(
-    segments: List<com.pildefteri.app.core.StateSegment>,
-    startMs: Long?,
-    endMs: Long?,
-    modifier: Modifier = Modifier,
-) {
-    Canvas(
-        modifier = modifier.clip(RoundedCornerShape(2.dp)),
-    ) {
-        if (startMs == null || endMs == null || endMs <= startMs || segments.isEmpty()) return@Canvas
-        val span = (endMs - startMs).toFloat()
-        for (seg in segments) {
-            val a = ((seg.startMs - startMs).toFloat() / span).coerceIn(0f, 1f)
-            val b = ((seg.endMs - startMs).toFloat() / span).coerceIn(0f, 1f)
-            val x = a * size.width
-            val w = ((b - a) * size.width).coerceAtLeast(0f)
-            if (w > 0f) {
-                drawRect(
-                    color = stateColor(seg.state),
-                    topLeft = Offset(x, 0f),
-                    size = androidx.compose.ui.geometry.Size(w, size.height),
-                )
-            }
-        }
-    }
-}
-
-private fun stateColor(state: PowerState): androidx.compose.ui.graphics.Color = when (state) {
-    PowerState.SCREEN_ON -> PdColors.ScreenOn
-    PowerState.AWAKE_SCREEN_OFF -> PdColors.AwakeOff
-    PowerState.DEEP_SLEEP -> PdColors.DeepSleep
-}
-
-@Composable
-private fun StateColumns(analysis: PeriodAnalysis?) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        StateColumn(
-            title = "Screen on",
-            color = PdColors.ScreenOn,
-            durationMs = analysis?.screenOnMs,
-            batteryPct = analysis?.screenOnBatteryPct,
-            modifier = Modifier.weight(1f),
-        )
-        StateColumn(
-            title = "Awake, off",
-            color = PdColors.AwakeOff,
-            durationMs = analysis?.awakeScreenOffMs,
-            batteryPct = analysis?.awakeScreenOffBatteryPct,
-            modifier = Modifier.weight(1f),
-        )
-        StateColumn(
-            title = "Deep sleep",
-            color = PdColors.DeepSleep,
-            durationMs = analysis?.deepSleepMs,
-            batteryPct = analysis?.deepSleepBatteryPct,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-private fun StateColumn(
-    title: String,
-    color: androidx.compose.ui.graphics.Color,
-    durationMs: Long?,
-    batteryPct: Int?,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier = modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(PdDimens.stateSquare)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(color),
-            )
-            Spacer(Modifier.width(6.dp))
-            BasicText(
-                text = title,
-                style = PdType.ColumnTitle.copy(color = PdColors.Text),
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        BasicText(
-            text = formatDuration(durationMs),
-            style = PdType.Duration.copy(color = PdColors.Text),
-        )
-        Spacer(Modifier.height(3.dp))
-        BasicText(
-            text = "Share of battery drop: ${batteryPct?.let { "$it%" } ?: "Unknown"}",
-            style = PdType.ColumnPercent.copy(color = PdColors.Secondary),
-        )
-    }
-}
-
-@Composable
-private fun TopApps(
-    analysis: PeriodAnalysis?,
-    accessMode: AccessMode,
-) {
-    val context = LocalContext.current
-    if (analysis == null) {
-        BasicText(
-            text = "Unknown",
-            style = PdType.AppName.copy(color = PdColors.Secondary),
-        )
-        return
-    }
-    if (!analysis.appsKnown) {
-        BasicText(
-            text = if (analysis.note != null) analysis.note else "Estimated app usage is unknown for this period.",
-            style = PdType.AppName.copy(color = PdColors.Secondary),
-        )
-        return
-    }
-    if (analysis.topApps.isEmpty()) {
-        BasicText(
-            text = "No estimated app usage in this period.",
-            style = PdType.AppName.copy(color = PdColors.Secondary),
-        )
-        return
-    }
-    Column(modifier = Modifier.fillMaxWidth()) {
-        for (app in analysis.topApps) {
-            AppShareRow(context = context, app = app)
-        }
-    }
-}
-
-@Composable
-private fun AppShareRow(
-    context: Context,
-    app: AppShare,
-) {
-    val label = remember(app.uid) { appLabel(context, app.uid) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BasicText(
-            text = label,
-            style = PdType.AppName.copy(color = PdColors.Text),
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(12.dp))
-        BasicText(
-            text = "${app.percent}%",
-            style = PdType.AppPercent.copy(color = PdColors.Text, textAlign = TextAlign.End),
-        )
-    }
-}
-
-@Composable
-private fun PdBottomBar(
-    selectedTab: String,
-    onSelect: (String) -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(PdColors.Surface)
-            .windowInsetsPadding(WindowInsets.navigationBars),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(PdDimens.tabHeight),
-        ) {
-            PdTabButton(
-                label = "Overview",
-                selected = selectedTab == TAB_OVERVIEW,
-                onClick = { onSelect(TAB_OVERVIEW) },
-                modifier = Modifier.weight(1f),
-            )
-            PdTabButton(
-                label = "Apps",
-                selected = selectedTab == TAB_APPS,
-                onClick = { onSelect(TAB_APPS) },
-                modifier = Modifier.weight(1f),
-            )
-            PdTabButton(
-                label = "Sleep",
-                selected = selectedTab == TAB_SLEEP,
-                onClick = { onSelect(TAB_SLEEP) },
-                modifier = Modifier.weight(1f),
-            )
-            PdTabButton(
-                label = "Battery",
-                selected = selectedTab == TAB_BATTERY,
-                onClick = { onSelect(TAB_BATTERY) },
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun PdTabButton(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val bg = if (selected || pressed) PdColors.ActiveTab else PdColors.Surface
-    val fg = if (selected) PdColors.Text else PdColors.Secondary
-    Box(
-        modifier = modifier
-            .fillMaxHeight()
-            .background(bg)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { this.selected = selected },
-        contentAlignment = Alignment.Center,
-    ) {
-        BasicText(
-            text = label,
-            style = PdType.Tab.copy(color = fg, textAlign = TextAlign.Center),
-        )
-    }
-}
-
-@Composable
-private fun CenteredMessage(
-    title: String,
-    message: String,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .padding(horizontal = 24.dp, vertical = 32.dp),
-    ) {
-        BasicText(
-            text = title,
-            style = PdType.EmptyTitle.copy(color = PdColors.Text),
-        )
-        Spacer(Modifier.height(12.dp))
-        BasicText(
-            text = message,
-            style = PdType.Secondary.copy(color = PdColors.Secondary),
-        )
-    }
-}
-
-@Composable
-private fun PlaceholderTab(
-    title: String,
-    message: String,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-            .padding(horizontal = PdDimens.screenHorizontal, vertical = PdDimens.screenTop),
-    ) {
-        BasicText(
-            text = title,
-            style = PdType.EmptyTitle.copy(color = PdColors.Text),
-        )
-        Spacer(Modifier.height(12.dp))
-        BasicText(
-            text = message,
-            style = PdType.Secondary.copy(color = PdColors.Secondary),
-        )
-    }
-}
-
-private fun whyExplanation(analysis: PeriodAnalysis?): String {
-    if (analysis == null) return "No battery data is loaded yet."
-    val start = analysis.startMs
-    val end = analysis.endMs
-    if (start == null || end == null) {
-        return analysis.note ?: "The period is unknown, so this number cannot be explained yet."
-    }
-    val startLevel = analysis.startLevel?.let { "$it%" } ?: "Unknown"
-    val endLevel = analysis.endLevel?.let { "$it%" } ?: "Unknown"
-    val drop = analysis.dropPct?.let { "$it%" } ?: "Unknown"
-    val statePart = if (analysis.screenOnMs != null && analysis.awakeScreenOffMs != null && analysis.deepSleepMs != null) {
-        "Time is split into screen on, awake with screen off, and deep sleep. State shares split the battery drop by time in each state."
-    } else {
-        "State times are unknown for this period."
-    }
-    return "The headline counts battery level drops while not charging from ${formatDateTimeRange(start, end)}. Start level $startLevel, end level $endLevel, total drops $drop. Charging gains are not counted. $statePart App percentages are shares of estimated app use, not shares of battery level."
 }
 
 internal fun headlineText(analysis: PeriodAnalysis?): String {
@@ -1105,13 +492,6 @@ internal fun headlineText(analysis: PeriodAnalysis?): String {
         drop == 0 -> "Battery level did not change."
         else -> "Battery level rose by ${-drop}%."
     }
-}
-
-private fun estimatedRemainingText(analysis: PeriodAnalysis?): String? {
-    val end = analysis?.endMs ?: return null
-    val estimate = analysis.estimatedEmptyAtMs ?: return null
-    if (estimate <= end) return null
-    return "Estimated remaining: ${formatDuration(estimate - end)} (estimated)."
 }
 
 internal fun secondaryText(analysis: PeriodAnalysis?): String {
@@ -1155,18 +535,6 @@ internal fun secondaryText(analysis: PeriodAnalysis?): String {
     }
 }
 
-private fun screenOffSentence(context: Context, analysis: PeriodAnalysis?): String? {
-    if (analysis == null) return null
-    val awakeOff = analysis.awakeScreenOffMs
-    val deepSleep = analysis.deepSleepMs
-    val screenOffMs = if (awakeOff != null && deepSleep != null) awakeOff + deepSleep else null
-    if (screenOffMs == null || screenOffMs < 15L * 60_000L) return null
-    if (!analysis.screenOffAppsKnown) return null
-    val top = analysis.screenOffTopApp ?: return null
-    val label = appLabel(context, top.uid)
-    return "While the screen was off, $label used the most battery: about ${top.percent}% of estimated screen-off app use."
-}
-
 internal fun appLabel(context: Context, uid: Int): String {
     if (uid < 10000) return "Android system"
     val pm = context.packageManager
@@ -1198,34 +566,6 @@ private fun formatElapsed(ms: Long): String {
         hours > 0 -> "${hours}h ${minutes}m"
         else -> "${minutes}m"
     }
-}
-
-private fun formatDuration(ms: Long?): String {
-    if (ms == null) return "Unknown"
-    if (ms < 0L) return "Unknown"
-    if (ms < 60_000L) {
-        val seconds = ms / 1000L
-        return if (seconds <= 0L) "0m" else "${seconds}s"
-    }
-    val totalMinutes = ms / 60_000L
-    val days = totalMinutes / (24L * 60L)
-    val hours = (totalMinutes % (24L * 60L)) / 60L
-    val minutes = totalMinutes % 60L
-    return when {
-        days > 0 -> "${days}d ${hours}h"
-        hours > 0 -> "${hours}h ${minutes}m"
-        else -> "${minutes}m"
-    }
-}
-
-private fun formatAxisTime(timeMs: Long, spanMs: Long): String {
-    val zdt = Instant.ofEpochMilli(timeMs).atZone(ZoneId.systemDefault())
-    val fmt = if (spanMs > 20L * 3600L * 1000L) {
-        DateTimeFormatter.ofPattern("MMM d HH:mm", enLocale)
-    } else {
-        DateTimeFormatter.ofPattern("HH:mm", enLocale)
-    }
-    return fmt.format(zdt)
 }
 
 private fun formatTimeOfDay(timeMs: Long): String {
@@ -1333,5 +673,3 @@ private fun showDateTimePicker(
     dateDialog.show()
 }
 
-@Suppress("unused")
-private fun minOf(a: Long, b: Long): Long = min(a, b)

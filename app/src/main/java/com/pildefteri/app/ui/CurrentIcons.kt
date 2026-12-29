@@ -3,6 +3,7 @@ package com.pildefteri.app.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
+import android.util.LruCache
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -17,7 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +43,8 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal enum class CzGlyph {
     Home, Apps, Sleep, Battery, Settings, ChevronRight, ChevronDown, Close, ArrowRight, Bolt,
@@ -225,6 +228,8 @@ private fun loadAppIconBitmap(context: Context, uid: Int, px: Int): ImageBitmap?
     }.getOrNull()
 }
 
+private val appIconCache = LruCache<String, ImageBitmap>(96)
+
 @Composable
 internal fun CurrentAppIcon(
     uid: Int,
@@ -235,11 +240,23 @@ internal fun CurrentAppIcon(
     val context = LocalContext.current
     val density = LocalDensity.current
     val px = with(density) { size.roundToPx() }.coerceAtLeast(1)
-    val bitmap = remember(uid, px) { loadAppIconBitmap(context, uid, px) }
+    val cacheKey = "$uid:$px"
+    val bitmap by produceState<ImageBitmap?>(
+        initialValue = appIconCache.get(cacheKey),
+        uid,
+        px,
+    ) {
+        if (value == null) {
+            val loaded = withContext(Dispatchers.IO) { loadAppIconBitmap(context, uid, px) }
+            if (loaded != null) appIconCache.put(cacheKey, loaded)
+            value = loaded
+        }
+    }
     val shape = RoundedCornerShape(size * 0.31f)
-    if (bitmap != null) {
+    val icon = bitmap
+    if (icon != null) {
         Image(
-            bitmap = bitmap,
+            bitmap = icon,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = modifier.size(size).clip(shape),

@@ -3,7 +3,6 @@ package com.pildefteri.app.core
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.File
 
 data class LoadResult(
     val access: AccessOutcome,
@@ -19,9 +18,12 @@ class BatteryRepository(
     val store = SnapshotStore(appContext)
 
     suspend fun load(forceMode: AccessMode? = null): LoadResult {
+        val t0 = android.os.SystemClock.elapsedRealtime()
         val access = coordinator.load(forceMode)
+        val t1 = android.os.SystemClock.elapsedRealtime()
         val file = access.outputFile
         if (!access.ok || file == null) {
+            Log.i(TAG, "load timing shell=${t1 - t0}ms failed")
             return LoadResult(access)
         }
         val parsed = withContext(Dispatchers.IO) {
@@ -31,8 +33,10 @@ class BatteryRepository(
                 Log.w(TAG, "parse failed: ${it.javaClass.simpleName}")
             }.getOrNull()
         }
+        val t2 = android.os.SystemClock.elapsedRealtime()
         file.delete()
         if (parsed == null) {
+            Log.i(TAG, "load timing shell=${t1 - t0}ms parse=${t2 - t1}ms parseFailed")
             return LoadResult(access, parseFailed = true)
         }
         val snapshot = parsed.snapshot.copy(
@@ -56,12 +60,20 @@ class BatteryRepository(
                 Log.w(TAG, "widget update failed: ${t.javaClass.simpleName}")
             }
         }
+        val t3 = android.os.SystemClock.elapsedRealtime()
+        Log.i(
+            TAG,
+            "load timing shell=${t1 - t0}ms parse=${t2 - t1}ms store=${t3 - t2}ms total=${t3 - t0}ms",
+        )
         return LoadResult(access, snapshot)
     }
 
     suspend fun loadCachedSnapshot(): DeviceSnapshot? = withContext(Dispatchers.IO) {
         runCatching { SnapshotCache.load(appContext) }.getOrNull()
     }
+
+    fun loadCachedSnapshotNow(): DeviceSnapshot? =
+        runCatching { SnapshotCache.load(appContext) }.getOrNull()
 
     suspend fun capturePendingUnplugSnapshot(): Long? = withContext(Dispatchers.IO) {
         val access = coordinator.loadForBackground() ?: return@withContext null

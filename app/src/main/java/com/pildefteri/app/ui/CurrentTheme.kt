@@ -12,7 +12,6 @@ import com.pildefteri.app.R
 /**
  * "Current" design direction: a deep evergreen live stage on top, a warm paper brief sheet below,
  * one amber signal colour, Familjen Grotesk for display/numbers, Onest for UI, DM Mono for data labels.
- * This palette is intentionally separate from the legacy PdColors used by the un-restyled tabs.
  */
 internal object CzColors {
     val Ink = Color(0xFF14211C)
@@ -126,7 +125,11 @@ internal object CzType {
     )
     val Readout = TextStyle(
         fontFamily = CzMono, fontWeight = FontWeight.Medium,
-        fontSize = 9.0.sp, lineHeight = 12.sp,
+        fontSize = 14.sp, lineHeight = 18.sp,
+    )
+    val ReadoutState = TextStyle(
+        fontFamily = CzText, fontWeight = FontWeight.Medium,
+        fontSize = 12.sp, lineHeight = 16.sp,
     )
 
     // paper

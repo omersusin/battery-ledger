@@ -170,12 +170,24 @@ object SleepAnalyzer {
         transitionMs: Long,
         screenOn: Boolean,
     ): String? {
-        val near = events.filter { it.timeMs in (transitionMs - 3_000L)..(transitionMs + 1_000L) }
-        if (near.isEmpty()) return null
-        return if (screenOn) {
-            near.lastOrNull { it.fromScreenWake }?.reason ?: near.lastOrNull()?.reason
-        } else {
-            near.lastOrNull { !it.fromScreenWake }?.reason ?: near.lastOrNull()?.reason
+        val from = transitionMs - 3_000L
+        val to = transitionMs + 1_000L
+        var lo = 0
+        var hi = events.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (events[mid].timeMs < from) lo = mid + 1 else hi = mid
         }
+        var lastAny: String? = null
+        var lastMatching: String? = null
+        var i = lo
+        while (i < events.size) {
+            val e = events[i]
+            if (e.timeMs > to) break
+            lastAny = e.reason
+            if (e.fromScreenWake == screenOn) lastMatching = e.reason
+            i++
+        }
+        return lastMatching ?: lastAny
     }
 }
