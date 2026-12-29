@@ -1,6 +1,12 @@
 # Battery Ledger
 
-Battery Ledger shows why your phone's battery dropped, using the battery history Android already keeps on your device.
+Battery Ledger is an Android app that helps you understand why your phone's battery dropped. It reads the battery history Android already keeps on the device and turns it into a clear, at-a-glance answer: what used power, how much of the drop happened while the screen was on, awake with the screen off, or in deep sleep, which apps contributed, and how well the phone slept.
+
+Unlike apps that show only a bare percentage, Battery Ledger combines the battery level trace with screen, awake and charging states on one timeline. You can tap or drag the graph to inspect any moment, see estimated per-app battery use with its component breakdown, review the last sleep stretch and wake reasons, check battery health, temperature and charging behaviour, and compare periods. Per-app numbers are clearly marked as estimates, and missing data is left out rather than guessed.
+
+The app updates itself automatically while you use it: on power changes, battery level changes, while charging, and when you return to it. There are no manual refresh buttons. It has no `INTERNET` permission and keeps all data on your phone; export and share only leave the device when you choose them.
+
+Battery data is read through one of three modes: direct Android permissions granted once over ADB (no root), Shizuku, or root (KernelSU or Magisk).
 
 <p align="center">
   <img src="docs/screenshots/home.png" width="240" alt="Home screen" />
